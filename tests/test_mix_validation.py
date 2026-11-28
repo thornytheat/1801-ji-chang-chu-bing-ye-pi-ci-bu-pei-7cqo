@@ -89,3 +89,70 @@ def test_threshold_grid_scores_instead_of_guessing(session):
         assert deice_best['dispatch_loss']==min(item['dispatch_loss'] for item in deice_result['grid'])
     else:
         assert deice_result is None
+
+
+def _constant_rows():
+    from glycol_watch.frost_curve.contracts import deice_Signals
+    deice_north=[deice_Signals(f'N{index}','北远机坪',(1.,)+(0.,)*7,(0.,)*4,10.) for index in range(5)]
+    deice_south=[deice_Signals(f'S{index}','南货坪',(0.,)*8,(0.,)*4,10.) for index in range(5)]
+    return deice_north+deice_south
+
+
+def _linear_model(coefficient,intercept):
+    from glycol_watch.refill_fit.contracts import deice_Fitted
+    return deice_Fitted('ridge',lambda matrix: matrix[:,0]*coefficient+intercept,{},8,False,0)
+
+
+def test_gate_adopts_candidate_without_incumbent():
+    from glycol_watch.mix_validation.service import deice_underestimate_gate
+    deice_gate=deice_underestimate_gate(_linear_model(0.,9.),None,_constant_rows())
+    assert deice_gate['adopt'] and deice_gate['reason']=='NO_INCUMBENT' and deice_gate['areas']==[]
+
+
+def test_gate_holds_back_only_the_worsening_region():
+    from glycol_watch.mix_validation.service import deice_underestimate_gate
+    # 旧模型各区低估 1;新模型北远机坪低估加重到 2.5,南货坪改善到 0.5
+    deice_gate=deice_underestimate_gate(_linear_model(-2.,9.5),_linear_model(0.,9.),_constant_rows())
+    assert not deice_gate['adopt'] and deice_gate['reason']=='HELD_BACK'
+    assert deice_gate['held']==['北远机坪']
+    deice_verdicts={row['area']:row for row in deice_gate['areas']}
+    assert deice_verdicts['北远机坪']['verdict']=='WORSENING'
+    assert deice_verdicts['北远机坪']['candidate_shortfall']==2.5
+    assert deice_verdicts['南货坪']['verdict']=='STABLE'
+
+
+def test_gate_adopts_when_underestimate_eases_everywhere():
+    from glycol_watch.mix_validation.service import deice_underestimate_gate
+    deice_gate=deice_underestimate_gate(_linear_model(1.,9.),_linear_model(0.,9.),_constant_rows())
+    assert deice_gate['adopt'] and deice_gate['reason']=='ADOPTED' and not deice_gate['held']
+
+
+def test_gate_ignores_censored_and_immature_holdout_rows():
+    from dataclasses import replace
+    from glycol_watch.mix_validation.service import deice_underestimate_gate
+    deice_rows=_constant_rows()
+    deice_rows+=[replace(deice_rows[0],reference='C1',target=100.,censored=True),
+                 replace(deice_rows[1],reference='C2',target=None)]
+    deice_gate=deice_underestimate_gate(_linear_model(1.,9.),_linear_model(0.,9.),deice_rows)
+    assert deice_gate['adopt']
+    assert all(row['support']==5 for row in deice_gate['areas'])
+
+
+def test_gate_needs_regional_support_before_veto():
+    from glycol_watch.mix_validation.service import deice_underestimate_gate
+    deice_rows=_constant_rows()[:3]+_constant_rows()[5:]
+    deice_gate=deice_underestimate_gate(_linear_model(-2.,9.5),_linear_model(0.,9.),deice_rows)
+    assert deice_gate['adopt']
+    assert {row['verdict'] for row in deice_gate['areas']}=={'LOW_SUPPORT','STABLE'}
+
+
+def test_gate_tolerance_and_arguments_are_explicit():
+    from glycol_watch.mix_validation.service import deice_underestimate_gate
+    deice_rows=_constant_rows()
+    deice_candidate=_linear_model(0.,9.-5e-10)
+    assert deice_underestimate_gate(deice_candidate,_linear_model(0.,9.),deice_rows)['adopt']
+    assert not deice_underestimate_gate(deice_candidate,_linear_model(0.,9.),deice_rows,tolerance=0.)['adopt']
+    with pytest.raises(ValueError,match='支持数'):
+        deice_underestimate_gate(deice_candidate,_linear_model(0.,9.),deice_rows,min_support=0)
+    with pytest.raises(ValueError,match='容差'):
+        deice_underestimate_gate(deice_candidate,_linear_model(0.,9.),deice_rows,tolerance=-1.)

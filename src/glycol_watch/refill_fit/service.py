@@ -11,9 +11,10 @@ def deice_fit(signals):
     deice_pool = tuple(signals)
     if len({row.reference for row in deice_pool})!=len(deice_pool):
         raise ValueError('训练存在重复单据')
-    deice_matured = [r for r in deice_pool if r.target is not None and (deice_ALGORITHM=='survival' or not r.censored)]
-    if len(deice_matured)<12:
-        raise ValueError('训练至少需要 12 条已成熟单据')
+    # 限量供给单不丢弃也不当足量标签，作为需求下界随足量确认单一起进入训练
+    deice_matured = [r for r in deice_pool if r.target is not None]
+    if sum(not r.censored for r in deice_matured)<12:
+        raise ValueError('训练至少需要 12 条已成熟足量单据')
     x = deice_as_matrix(deice_matured)
     y = np.asarray([row.target for row in deice_matured],dtype=float)
     if not np.isfinite(y).all() or (y<0).any():
@@ -29,6 +30,26 @@ def deice_fit(signals):
         deice_callback,deice_parameters = train(x,y,censored)
     deice_signature = sha256(np.asarray(np.column_stack((x,y,censored)),dtype='<f8').tobytes()).hexdigest()
     return deice_Fitted(deice_ALGORITHM,deice_callback,{**deice_parameters,'fit_sha256':deice_signature},len(deice_FEATURE_NAMES),deice_CLASSIFICATION,len(x))
+
+
+def deice_restore_model(description):
+    if not isinstance(description,dict):
+        return None
+    deice_parameters = description.get('parameters')
+    if description.get('estimator')!=deice_ALGORITHM or not isinstance(deice_parameters,dict):
+        return None
+    if description.get('features')!=len(deice_FEATURE_NAMES):
+        return None
+    try:
+        deice_weights = np.asarray([deice_parameters.get('intercept'),*(deice_parameters.get('coefficients') or [])],dtype=float)
+    except (TypeError,ValueError):
+        return None
+    if deice_weights.shape!=(len(deice_FEATURE_NAMES)+3,) or not np.isfinite(deice_weights).all():
+        return None
+    from .estimator import deice_augment
+    deice_callback = lambda matrix: deice_augment(matrix)@deice_weights
+    return deice_Fitted(deice_ALGORITHM,deice_callback,dict(deice_parameters),len(deice_FEATURE_NAMES),
+                        deice_CLASSIFICATION,int(description.get('training_count') or 0))
 
 
 def deice_paired(model, records):

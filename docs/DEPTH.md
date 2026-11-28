@@ -27,9 +27,14 @@
 | TRAP-44 | 分布外警戒转人工 | 显式边界验证与可定位回执 | `src/glycol_watch/frost_curve/service.py` | `tests/test_frost_curve.py::test_ood_can_veto_a_high_point_forecast` |
 | TRAP-53 | 逐笔与批量推断一致 | 显式边界验证与可定位回执 | `src/glycol_watch/refill_fit/service.py` | `tests/test_refill_fit.py::test_batch_and_singleton_agree` |
 | TRAP-54 | 上游变化更新预览指纹 | 显式边界验证与可定位回执 | `src/glycol_watch/dispatch_receipt/service.py` | `tests/test_dispatch_receipt.py::test_changed_input_rejects_old_preview` |
+| TRAP-61 | 限量供给单当足量或丢弃 | 需求下界单侧损失，仅低估时惩罚 | `src/glycol_watch/refill_fit/estimator.py` | `tests/test_refill_fit.py::test_supply_limited_bounds_below_forecast_leave_weights_untouched` |
+| TRAP-62 | 某区留出低估持续加重 | 分区闸门否决新权重，沿用旧模型 | `src/glycol_watch/mix_validation/service.py` | `tests/test_mix_validation.py::test_gate_holds_back_only_the_worsening_region` |
+| TRAP-63 | 权重更新后凭旧预览签发 | 预览指纹绑定模型与数据，回执不可变 | `src/glycol_watch/api.py` | `tests/test_workflow.py::test_weight_update_forces_recalculation_and_keeps_receipts` |
 
 ## 对账与不变量规则
 
 - 移动罐车剩余升数 = 已预留量 + 剩余量。
 - 预览绑定输入数据、建模结果和容量参数。签发凭当前版本比较并返回可回放快照。
 - 原始交付数量等于接收笔数和隔离笔数之和。
+- 重训权重只在分区留出闸门通过后替换在签权重；被否决时试算沿用已签回执留存的旧权重。
+- 模型权重或输入数据变化后旧预览指纹不能签发；已签回执内容不可变，按版本号查询。

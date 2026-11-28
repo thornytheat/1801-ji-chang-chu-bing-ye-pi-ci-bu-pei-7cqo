@@ -2,6 +2,45 @@ from collections import defaultdict
 from statistics import mean, median
 from .calibration import deice_calibrate, deice_residual_radius
 from .contracts import deice_Validation
+from ..refill_fit.service import deice_paired
+
+
+def deice_underestimate_gate(candidate, incumbent, rows, min_support=4, tolerance=1e-9):
+    if min_support<1:
+        raise ValueError('分区留出支持数须为正')
+    if tolerance<0:
+        raise ValueError('低估容差不能为负')
+    if incumbent is None:
+        return {'adopt':True,'reason':'NO_INCUMBENT','held':[],'areas':[],
+                'min_support':min_support,'tolerance':tolerance}
+    # 同一批足量留出单上对比新旧权重：某区持续低估且加重则沿用旧模型
+    deice_confirmed = tuple(row for row in rows if row.target is not None and not row.censored)
+    deice_new = {row.reference:deice_score for deice_score,row in deice_paired(candidate,deice_confirmed)}
+    deice_old = {row.reference:deice_score for deice_score,row in deice_paired(incumbent,deice_confirmed)}
+    deice_lanes = defaultdict(list)
+    for row in deice_confirmed:
+        deice_lanes[row.area].append((row.target,deice_new[row.reference],deice_old[row.reference]))
+    deice_areas = []
+    deice_held = []
+    for deice_district in sorted(deice_lanes):
+        deice_group = deice_lanes[deice_district]
+        deice_entry = {'area':deice_district,'support':len(deice_group)}
+        if len(deice_group)<min_support:
+            deice_areas.append({**deice_entry,'verdict':'LOW_SUPPORT'})
+            continue
+        deice_targets,deice_new_scores,deice_old_scores = zip(*deice_group)
+        deice_new_bias = mean(deice_actual-deice_score for deice_actual,deice_score in zip(deice_targets,deice_new_scores))
+        deice_old_bias = mean(deice_actual-deice_score for deice_actual,deice_score in zip(deice_targets,deice_old_scores))
+        deice_new_short = mean(max(deice_actual-deice_score,0.) for deice_actual,deice_score in zip(deice_targets,deice_new_scores))
+        deice_old_short = mean(max(deice_actual-deice_score,0.) for deice_actual,deice_score in zip(deice_targets,deice_old_scores))
+        deice_worsening = deice_new_bias>0 and deice_new_short>deice_old_short+tolerance
+        deice_areas.append({**deice_entry,'verdict':'WORSENING' if deice_worsening else 'STABLE',
+                            'candidate_bias':round(deice_new_bias,6),'incumbent_bias':round(deice_old_bias,6),
+                            'candidate_shortfall':round(deice_new_short,6),'incumbent_shortfall':round(deice_old_short,6)})
+        if deice_worsening:
+            deice_held.append(deice_district)
+    return {'adopt':not deice_held,'reason':'HELD_BACK' if deice_held else 'ADOPTED','held':deice_held,
+            'areas':deice_areas,'min_support':min_support,'tolerance':tolerance}
 
 
 def deice_benchmark(labels, classification):

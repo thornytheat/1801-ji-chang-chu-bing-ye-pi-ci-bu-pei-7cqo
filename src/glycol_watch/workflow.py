@@ -8,7 +8,7 @@ from .glycol_ledger.contracts import deice_Clock
 from .glycol_ledger.service import deice_for_decision, deice_revision_chain, deice_embargo_audit, deice_clock_diagnostics, deice_cutoff_comparison
 from .frost_curve.service import deice_learn_geometry, deice_signal_row, deice_support_check, deice_perturbation_paths, deice_feature_quality, deice_summarize_feature_flags
 from .refill_fit.service import deice_fit, deice_paired, deice_local_sensitivity, deice_measurement_uncertainty, deice_grouped_fit_effects, deice_attribution_breakdown, deice_scored_revisions, deice_low_high_accounts
-from .mix_validation.service import deice_calibrate, deice_evaluate, deice_benchmark, deice_audit_residuals, deice_reliability_points, deice_choose_operating_threshold
+from .mix_validation.service import deice_calibrate, deice_evaluate, deice_benchmark, deice_audit_residuals, deice_reliability_points, deice_choose_operating_threshold, deice_underestimate_gate
 from .tow_drift.service import deice_watch, deice_conditional_population, deice_isolate_mix, deice_paired_historical_reasons, deice_observable_shift_alerts
 from .tanker_load.service import deice_build_plan, deice_judge, deice_affected, deice_reserve_sensitivity, deice_availability_impact
 from .dispatch_receipt.service import deice_fingerprint
@@ -19,7 +19,7 @@ deice_DEFAULT_CLOCK = deice_DATA/'decision-window.json'
 
 
 class Session:
-    def __init__(self, source=deice_DEFAULT_INPUT, specification=deice_DEFAULT_CLOCK):
+    def __init__(self, source=deice_DEFAULT_INPUT, specification=deice_DEFAULT_CLOCK, incumbent=None):
         payload = Path(source).read_bytes()
         raw_clock = json.loads(Path(specification).read_text(encoding='utf-8'))
         self.clock = deice_Clock(*(datetime.fromisoformat(raw_clock[key]) for key in
@@ -35,7 +35,9 @@ class Session:
         self.by_reference = {row.reference:row for row in self.replay.live}
         self.live_signals = {row.reference:deice_signal_row(row) for row in self.replay.live}
         self.geometry = deice_learn_geometry(deice_training)
-        self.model = deice_fit(deice_training)
+        self.candidate = deice_fit(deice_training)
+        self.adoption = deice_underestimate_gate(self.candidate,incumbent,audit_rows)
+        self.model = self.candidate if self.adoption['adopt'] else incumbent
         self.calibration = deice_calibrate(deice_paired(self.model,cal_rows),deice_CLASSIFICATION)
         baseline = deice_benchmark([row.target for row in deice_training if not row.censored],deice_CLASSIFICATION)
         self.validation = deice_evaluate(deice_paired(self.model,audit_rows),self.calibration,baseline,deice_CLASSIFICATION)
@@ -58,6 +60,7 @@ class Session:
         incoming = tuple(self.live_signals.values())
         evaluation = deice_paired(self.model,self.audit)
         return {'timeline':deice_clock_diagnostics(self.source.rows,self.replay,self.clock),
+                'adoption':self.adoption,
                 'training_support':deice_feature_quality(self.training,self.geometry),
                 'training_residuals':deice_grouped_fit_effects(self.model,self.training),
                 'projection_boundaries':deice_low_high_accounts(self.model,incoming),

@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 
 from .workflow import Session,deice_DEFAULT_INPUT,deice_DEFAULT_CLOCK
 from .profile import deice_TITLE,deice_ROLE,deice_DOCUMENT,deice_OUTCOME,deice_UNIT,deice_ACTION,deice_HOLD,deice_BASE_CAPACITY,deice_CAPACITY_LABEL,deice_AREA_NAMES,deice_BRIEF
+from .refill_fit.service import deice_restore_model
 from .dispatch_receipt.service import deice_ReceiptStore, deice_export_plan, deice_verify_receipt_chain, deice_signed_batch_totals, deice_signed_review_queue
 from .dispatch_receipt.contracts import deice_ReplayConflict, deice_StalePlan
 
@@ -28,15 +29,21 @@ class deice_Issue(deice_Scenario):
     expected_revision: int = Field(ge=0)
 
 @lru_cache(maxsize=3)
-def deice_from_disk(source,clock,source_mtime,clock_mtime):
-    return Session(source,clock)
+def deice_from_disk(source,clock,source_mtime,clock_mtime,signed):
+    deice_latest = deice_storage().latest()
+    deice_incumbent = None
+    if deice_latest is not None and isinstance(deice_latest.payload,dict):
+        deice_incumbent = deice_restore_model((deice_latest.payload.get('evidence') or {}).get('model'))
+    return Session(source,clock,incumbent=deice_incumbent)
 
 
 def current():
     try:
         source = Path(os.environ.get('BATCH_SOURCE',deice_DEFAULT_INPUT))
         clock = Path(os.environ.get('BATCH_CLOCK',deice_DEFAULT_CLOCK))
-        return deice_from_disk(source,clock,source.stat().st_mtime_ns,clock.stat().st_mtime_ns)
+        deice_latest = deice_storage().latest()
+        deice_signed = deice_latest.fingerprint if deice_latest else ''
+        return deice_from_disk(source,clock,source.stat().st_mtime_ns,clock.stat().st_mtime_ns,deice_signed)
     except (OSError,ValueError) as deice_error:
         raise HTTPException(status_code=422,detail=str(deice_error)) from deice_error
 
@@ -68,14 +75,16 @@ def deice_catalog():
 
 @app.get('/api/plan')
 def deice_active_plan():
-    report = current().document()
+    deice_session = current()
+    report = deice_session.document()
     deice_latest = deice_storage().latest()
-    return {'report':report,'revision':deice_latest.revision if deice_latest else 0}
+    return {'report':report,'revision':deice_latest.revision if deice_latest else 0,'adoption':deice_session.adoption}
 
 @app.post('/api/preview')
 def scenario(request:deice_Scenario):
     session = current()
-    return {'report':deice_preview(session,request),'comparison':session.difference(request.capacity,request.unavailable)}
+    return {'report':deice_preview(session,request),'comparison':session.difference(request.capacity,request.unavailable),
+            'adoption':session.adoption}
 
 @app.get('/api/records/{reference}')
 def deice_record(reference:str):

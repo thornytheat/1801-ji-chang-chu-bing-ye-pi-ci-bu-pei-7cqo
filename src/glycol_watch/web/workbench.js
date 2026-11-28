@@ -6,7 +6,7 @@ const reasonLabels = {AREA_UNAVAILABLE:'分区暂停',CAPACITY_SHORTFALL:'容量
   CAPACITY_RESERVED:'已预留容量',OUTSIDE_READING_ENVELOPE:'读数超出适用范围',AREA_WITHOUT_HISTORY:'分区缺少历史',
   OUTSIDE_TRAINING_SUPPORT:'超出训练支持',CALIBRATION_REVIEW:'校准样本不足'};
 const numbers = new Intl.NumberFormat('zh-CN',{maximumFractionDigits:2});
-let catalog, active, selected = '', revision = 0, serial = 0, operatorKey = '', ready = false;
+let catalog, active, selected = '', revision = 0, serial = 0, operatorKey = '', ready = false, adoption = null;
 
 function node(tag, content, type) {
   const out = document.createElement(tag);
@@ -54,9 +54,11 @@ function table(headers, values) {
 function renderModel() {
   const {evidence}=active;
   const {validation,calibration,shift}=evidence;
+  const adoptionText=adoption?({NO_INCUMBENT:'重训权重 · 无在签旧模型',ADOPTED:'重训权重通过足量留出核对',
+    HELD_BACK:`沿用旧模型 · ${adoption.held.join('、')} 持续低估加重`}[adoption.reason]||adoption.reason):'';
   $('model-contents').replaceChildren(
     node('p',`${evidence.model.estimator} · 训练 ${evidence.model.training_count} 笔 · 校准 ${calibration.samples} 笔 · 留出 ${validation.count} 笔`),
-    node('p',`历史基线 ${formatted(validation.baseline)} · 区间覆盖 ${validation.covered} / ${validation.count} · 分布外 ${shift.outside}`),
+    node('p',`${adoptionText?adoptionText+' · ':''}历史基线 ${formatted(validation.baseline)} · 区间覆盖 ${validation.covered} / ${validation.count} · 分布外 ${shift.outside}`),
     table(['分区','留出','误差'],validation.strata.map(item=>[item.area,item.n,formatted(item.loss)])),
     table(['漂移特征','PSI','待办'],shift.features.slice(0,4).map(item=>[item.feature,formatted(item.psi),item.live_count])));
 }
@@ -108,8 +110,9 @@ function charts(){
   $('chart-text').textContent=catalog.areas.map(name=>`${name} ${active.summary.by_area[name]} 已预留`).join(' · ');
   $('chart-legend').textContent=catalog.unit==='概率'?'风险概率与分区':'预测区间与分区';
 }
-function render(report){
+function render(report,gate){
   active=report;ready=true;operatorKey='';
+  if(gate)adoption=gate;
   $('issue').disabled=false;$('export').disabled=false;
   $('capacity').value=report.scenario.capacity;$('unavailable').value=report.scenario.unavailable[0]||'';
   metrics();renderRows();renderModel();charts();
@@ -123,7 +126,7 @@ $('rows').addEventListener('click',event=>inspect(event.target.closest('button')
 $('controls').addEventListener('submit',async event=>{
   event.preventDefault();const button=$('preview');button.disabled=true;
   $('capacity').disabled=true;$('unavailable').disabled=true;
-  try{const {report,comparison}=await post('/api/preview',inputs());render(report);say(`已重算 · ${comparison.changed.length} 笔变更`);}
+  try{const {report,comparison,adoption:gate}=await post('/api/preview',inputs());render(report,gate);say(`已重算 · ${comparison.changed.length} 笔变更`);}
   catch(error){say(error.message,true);}finally{button.disabled=false;$('capacity').disabled=false;$('unavailable').disabled=false;}
 });
 $('export').addEventListener('click',()=>{
@@ -153,5 +156,5 @@ try{
   const result=await Promise.all([request('/api/catalog'),request('/api/plan')]);
   catalog=result[0];revision=result[1].revision;
   for(const area of catalog.areas){for(const id of ['area','unavailable']){const option=node('option',area);option.value=area;$(id).append(option);}}
-  render(result[1].report);say(`已载入 ${active.summary.total} 笔待办`);
+  render(result[1].report,result[1].adoption);say(`已载入 ${active.summary.total} 笔待办`);
 }catch(error){say(error.message,true);$('preview').disabled=true;$('export').disabled=true;}

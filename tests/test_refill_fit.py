@@ -5,7 +5,6 @@ from glycol_watch.refill_fit.service import deice_fit,deice_paired,deice_local_s
 from glycol_watch.refill_fit.diagnosis import deice_stable_slice,deice_error_band
 from glycol_watch.frost_curve.service import deice_signal_row
 
-
 def test_batch_and_singleton_agree(session):
     # TRAP-53
     deice_result=deice_stable_slice(session.model,list(session.live_signals.values())[::2])
@@ -81,3 +80,57 @@ def test_attribution_shares_reconcile(session):
     assert deice_magnitudes==sorted(deice_magnitudes,reverse=True)
     expected=1 if any(deice_magnitudes) else 0
     assert sum(row['share'] for row in deice_facts)==pytest.approx(expected)
+
+
+def test_supply_limited_rows_raise_fit_toward_bounds(session):
+    # 限量供给单不丢弃:已交付量作为需求下界把过低的预估拉起
+    deice_exact=[row for row in session.training if not row.censored][:20]
+    deice_base=deice_fit(deice_exact)
+    deice_probe=deice_exact[0].number
+    deice_limited=replace(deice_exact[0],reference='BOUND-HIGH',target=deice_base.predict(deice_probe)+30.,censored=True)
+    deice_raised=deice_fit(deice_exact+[deice_limited])
+    assert deice_raised.training_count==21
+    assert deice_raised.parameters['censored_bounds']==1
+    assert deice_raised.parameters['bound_shortfall']>0
+    assert deice_raised.predict(deice_probe)>deice_base.predict(deice_probe)
+
+
+def test_supply_limited_bounds_below_forecast_leave_weights_untouched(session):
+    # 预估已高于已交付量时下界不约束;但若误当足量标签会把预估拉低
+    deice_exact=[row for row in session.training if not row.censored][:20]
+    deice_base=deice_fit(deice_exact)
+    deice_probe=deice_exact[0].number
+    deice_low=replace(deice_exact[0],reference='BOUND-LOW',target=max(0.,deice_base.predict(deice_probe)-30.),censored=True)
+    deice_still=deice_fit(deice_exact+[deice_low])
+    assert deice_still.parameters['intercept']==deice_base.parameters['intercept']
+    assert deice_still.parameters['coefficients']==deice_base.parameters['coefficients']
+    assert deice_still.parameters['bound_shortfall']==0.
+    deice_as_exact=deice_fit(deice_exact+[replace(deice_low,reference='BOUND-AS-EXACT',censored=False)])
+    assert deice_as_exact.parameters['coefficients']!=deice_base.parameters['coefficients']
+    assert deice_as_exact.predict(deice_probe)<deice_base.predict(deice_probe)
+
+
+def test_fit_requires_full_supply_support(session):
+    deice_exact=[row for row in session.training if not row.censored]
+    deice_limited=[replace(row,reference=f'LIM-{index}',censored=True) for index,row in enumerate(deice_exact[:5])]
+    with pytest.raises(ValueError,match='足量'):
+        deice_fit(deice_exact[:11]+deice_limited)
+    deice_model=deice_fit(deice_exact[:12]+deice_limited)
+    assert deice_model.training_count==17
+    assert deice_model.parameters['censored_bounds']==5
+
+
+def test_restored_model_replays_signed_weights(session):
+    from glycol_watch.refill_fit.service import deice_restore_model
+    from glycol_watch.frost_curve.service import deice_as_matrix
+    deice_revived=deice_restore_model(session.model.describe())
+    assert deice_revived is not None and deice_revived.describe()==session.model.describe()
+    deice_rows=list(session.live_signals.values())[::3]
+    assert deice_revived.batch(deice_as_matrix(deice_rows)).tolist()==session.model.batch(deice_as_matrix(deice_rows)).tolist()
+    assert deice_restore_model(None) is None
+    assert deice_restore_model({'estimator':'other'}) is None
+    assert deice_restore_model({'estimator':session.model.name,'features':8,
+                                'parameters':{'fallback':'SINGLE_CLASS_TRAINING','prior':.5}}) is None
+    deice_broken=session.model.describe()
+    deice_broken['parameters']={**deice_broken['parameters'],'coefficients':deice_broken['parameters']['coefficients'][:-1]}
+    assert deice_restore_model(deice_broken) is None
